@@ -108,10 +108,12 @@ def train_and_save_model(return_metrics=False):
     print(f"    - Confusion Matrix:\n{cm}")
 
     # 7. Model Storage (Joblib .pkl)
+    # Clear unused discarded n-grams in stop_words_ to avoid multi-hundred-MB RAM bloat
+    pipeline.named_steps["tfidf"].stop_words_ = set()
     models_dir = os.path.join(base_dir, "models")
     os.makedirs(models_dir, exist_ok=True)
     model_save_path = os.path.join(models_dir, "spam_model.pkl")
-    joblib.dump(pipeline, model_save_path)
+    joblib.dump(pipeline, model_save_path, compress=3)
     print(f"\n[7] Model pipeline saved successfully to: {model_save_path}")
 
     metrics = {
