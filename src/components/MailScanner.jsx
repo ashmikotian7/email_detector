@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { api } from "../api";
 import { CpuIcon, MailIcon, RefreshIcon, ShieldAlertIcon, ShieldCheckIcon } from "./Icons";
 
@@ -43,7 +43,6 @@ function ConfidenceRing({ value, isSpam }) {
 
 export default function MailScanner({
   onMailChecked,
-  refreshKey,
   imapConfig,
   syncingNow,
   onRunSavedSync,
@@ -55,40 +54,16 @@ export default function MailScanner({
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [liveMails, setLiveMails] = useState([]);
-  const [selectedLiveId, setSelectedLiveId] = useState(null);
-
-  useEffect(() => {
-    api
-      .listEmails("all")
-      .then((data) => {
-        const synced = (data.emails || []).filter((item) => item.source === "imap");
-        setLiveMails(synced);
-      })
-      .catch(() => {
-        // Ignore if offline
-      });
-  }, [refreshKey]);
-
-  function selectLiveMail(mail) {
-    setSelectedLiveId(mail.id);
-    setSender(mail.sender);
-    setSubject(mail.subject);
-    setBody(mail.body);
-    setResult(mail);
-    setError("");
-  }
 
   async function handleCheckMail(e) {
     e.preventDefault();
     if (!body.trim()) {
-      setError("Please enter an email message or select a live email above.");
+      setError("Please enter an email message.");
       return;
     }
 
     setLoading(true);
     setError("");
-    setSelectedLiveId(null);
     try {
       const data = await api.checkIncomingMail(
         sender.trim() || "incoming@mail.com",
@@ -108,7 +83,7 @@ export default function MailScanner({
 
   return (
     <div className="split-workspace">
-      {/* Left Static Pane: Live Inbox Quick-Pick + Custom Mail Inspector */}
+      {/* Left Static Pane: Custom Mail Inspector */}
       <section className="workspace-pane composer-pane">
         <div className="pane-header">
           <div>
@@ -130,39 +105,6 @@ export default function MailScanner({
             <button type="button" className="pill-action" onClick={onOpenLiveSync}>
               Connect Live Mail
             </button>
-          )}
-        </div>
-
-        {/* Live Emails from Connected Mailbox */}
-        <div className="live-picker-block">
-          <span className="live-picker-label">
-            Live Mails from Connected Inbox ({liveMails.length})
-          </span>
-          {liveMails.length === 0 ? (
-            <p className="muted-sm">
-              No live synced mails yet.{" "}
-              <button type="button" className="inline-link-btn" onClick={onOpenLiveSync}>
-                Connect your Gmail/Outlook inbox
-              </button>{" "}
-              to inspect real emails here.
-            </p>
-          ) : (
-            <div className="live-picker-strip">
-              {liveMails.slice(0, 12).map((mail) => (
-                <button
-                  key={mail.id}
-                  type="button"
-                  className={`live-mail-pill ${mail.is_spam ? "spam" : "ham"} ${
-                    selectedLiveId === mail.id ? "selected" : ""
-                  }`}
-                  onClick={() => selectLiveMail(mail)}
-                  title={`${mail.sender} — ${mail.subject}`}
-                >
-                  <span className={`pill-dot ${mail.is_spam ? "spam" : "ham"}`} />
-                  <span className="pill-subject">{mail.subject}</span>
-                </button>
-              ))}
-            </div>
           )}
         </div>
 
@@ -194,7 +136,7 @@ export default function MailScanner({
               rows={8}
               value={body}
               onChange={(e) => setBody(e.target.value)}
-              placeholder="Select a live mail above or paste any email content here to check SPAM / HAM..."
+              placeholder="Paste any email content here to check SPAM / HAM..."
             />
           </label>
 
@@ -210,7 +152,6 @@ export default function MailScanner({
                 type="button"
                 className="btn ghost"
                 onClick={() => {
-                  setSelectedLiveId(null);
                   setSender("");
                   setSubject("");
                   setBody("");
@@ -234,8 +175,8 @@ export default function MailScanner({
             </div>
             <h3>Ready to Inspect Incoming Mail</h3>
             <p className="muted">
-              Click any live email from your inbox on the left or paste a new email. The backend
-              executes the ML pipeline and renders the verdict here.
+              Paste an email on the left to inspect it. The backend executes the ML pipeline and
+              renders the verdict here.
             </p>
 
             <div className="pipeline-timeline muted-timeline">

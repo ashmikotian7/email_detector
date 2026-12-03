@@ -1,4 +1,6 @@
-const API_BASE = "/api";
+const API_BASE =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? "/api" : "https://email-detector-1w3j.onrender.com/api");
 
 export function getStoredToken() {
   return localStorage.getItem("mailguard_token");
