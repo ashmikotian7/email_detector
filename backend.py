@@ -421,7 +421,11 @@ def serve_frontend(path):
         if os.path.isfile(index_path):
             return send_from_directory(FRONTEND_DIST_DIR, "index.html")
 
-    return jsonify({"status": "online", "message": "Frontend not built. Run 'npm run build' in frontend/."}), 200
+    return jsonify({
+        "status": "online",
+        "service": "Email Spam Detection API",
+        "health_endpoint": "/api/health",
+    }), 200
 
 
 if __name__ == "__main__":
