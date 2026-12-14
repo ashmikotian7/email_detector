@@ -136,11 +136,6 @@ export default function LiveMailSync({
     setError("");
     try {
       await api.deleteImapConfig();
-      const data = await api.listEmails("all").catch(() => ({ emails: [] }));
-      const imapEmails = (data.emails || []).filter((item) => item.source === "imap");
-      if (imapEmails.length > 0) {
-        await Promise.allSettled(imapEmails.map((item) => api.deleteEmail(item.id)));
-      }
       if (onConfigUpdated) onConfigUpdated(null);
       setSyncedMails([]);
       setLastSyncStats(null);
@@ -236,7 +231,7 @@ export default function LiveMailSync({
                 onClick={handleLogoutMail}
               >
                 <LogOutIcon size={15} />
-                <span>Logout Mail &amp; Clear List</span>
+                <span>Disconnect Mail</span>
               </button>
             </div>
           </div>
@@ -351,7 +346,7 @@ export default function LiveMailSync({
                     onClick={handleLogoutMail}
                   >
                     <LogOutIcon size={15} />
-                    <span>Logout &amp; Clear Mail List</span>
+                    <span>Disconnect Mail</span>
                   </button>
                 )}
               </div>
