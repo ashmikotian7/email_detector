@@ -23,10 +23,10 @@ export default function App() {
   const [syncError, setSyncError] = useState("");
   const syncInFlightRef = useRef(false);
 
-  const refreshStats = useCallback(async () => {
+  const refreshStats = useCallback(async (hasImap) => {
     try {
       const data = await api.listEmails("all");
-      const list = data.emails || [];
+      const list = (data.emails || []).filter((e) => hasImap || e.source !== "imap");
       const spam = list.filter((e) => e.is_spam).length;
       setStats({ total: list.length, spam, ham: list.length - spam });
     } catch {
@@ -107,7 +107,6 @@ export default function App() {
   // On login / session restore: load saved IMAP config and auto-fetch new mails immediately
   useEffect(() => {
     if (!user) return;
-    refreshStats();
 
     let cancelled = false;
     api
@@ -128,14 +127,14 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [user, refreshStats, runSavedImapSync]);
+  }, [user, runSavedImapSync]);
 
-  // Refresh inbox KPI stats whenever inboxRefreshKey changes
+  // Refresh inbox KPI stats whenever user, inboxRefreshKey, or imapConfig changes
   useEffect(() => {
-    if (user && inboxRefreshKey > 0) {
-      refreshStats();
+    if (user) {
+      refreshStats(Boolean(imapConfig));
     }
-  }, [user, inboxRefreshKey, refreshStats]);
+  }, [user, inboxRefreshKey, imapConfig, refreshStats]);
 
   // Live background polling every 15s when IMAP is saved & autoSyncEnabled is on
   useEffect(() => {
@@ -356,6 +355,7 @@ export default function App() {
           {activeTab === "inbox" && (
             <InboxList
               refreshKey={inboxRefreshKey}
+              imapConnected={Boolean(imapConfig)}
               onInboxChange={() => setInboxRefreshKey((k) => k + 1)}
             />
           )}

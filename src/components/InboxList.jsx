@@ -4,7 +4,7 @@ import DateControlsBar from "./DateControlsBar";
 import { ShieldAlertIcon, ShieldCheckIcon, TrashIcon } from "./Icons";
 import { formatAlignedDateTime, getMailTimestamp, sortAndGroupEmailsByDate } from "../utils/dateUtils";
 
-export default function InboxList({ refreshKey, onInboxChange }) {
+export default function InboxList({ refreshKey, imapConnected = false, onInboxChange }) {
   const [emails, setEmails] = useState([]);
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
@@ -19,7 +19,8 @@ export default function InboxList({ refreshKey, onInboxChange }) {
     setError("");
     try {
       const data = await api.listEmails(selectedFilter);
-      setEmails(data.emails || []);
+      const list = (data.emails || []).filter((item) => imapConnected || item.source !== "imap");
+      setEmails(list);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -29,7 +30,7 @@ export default function InboxList({ refreshKey, onInboxChange }) {
 
   useEffect(() => {
     loadEmails(filter);
-  }, [filter, refreshKey]);
+  }, [filter, refreshKey, imapConnected]);
 
   async function handleDelete(id) {
     try {

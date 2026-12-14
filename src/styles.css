@@ -1230,8 +1230,62 @@ td {
   .side-rail {
     position: static;
     height: auto;
+    padding: 16px 20px;
+    gap: 12px;
     border-right: none;
     border-bottom: 1px solid var(--hairline);
+  }
+
+  .rail-nav {
+    margin-top: 14px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .rail-link {
+    width: auto;
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 9px 12px;
+  }
+
+  .rail-bottom {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-top: 12px;
+  }
+
+  .rail-user {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .rail-user .full-width {
+    width: auto;
+  }
+
+  .telemetry-ribbon {
+    padding: 12px 20px;
+    gap: 12px 18px;
+  }
+
+  .tele-right {
+    margin-left: 0;
+  }
+
+  .live-arrival-bar {
+    padding: 10px 20px;
+    flex-wrap: wrap;
+  }
+
+  .workspace-pane,
+  .open-section {
+    padding: 22px 20px;
   }
 
   .composer-pane {
@@ -1662,8 +1716,137 @@ td {
 }
 
 @media (max-width: 680px) {
+  .split-auth-left,
+  .split-auth-right {
+    padding: 22px 16px;
+  }
+
+  .split-auth-left h1 {
+    font-size: 1.65rem;
+  }
+
+  .auth-metrics-strip {
+    gap: 14px;
+  }
+
+  .metric-divider {
+    display: none;
+  }
+
+  .side-rail {
+    padding: 12px 14px;
+  }
+
+  .rail-nav {
+    margin-top: 10px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+
+  .rail-link {
+    flex: 0 0 auto;
+    padding: 8px 11px;
+    font-size: 0.82rem;
+    white-space: nowrap;
+  }
+
+  .rail-bottom {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .rail-user {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .telemetry-ribbon {
+    padding: 10px 14px;
+    gap: 10px 14px;
+  }
+
+  .tele-sep {
+    display: none;
+  }
+
+  .tele-item {
+    flex: 1 1 calc(50% - 10px);
+    min-width: 120px;
+  }
+
+  .tele-right {
+    flex: 1 1 100%;
+  }
+
+  .tele-sync-group {
+    flex-wrap: wrap;
+  }
+
+  .live-arrival-bar {
+    padding: 10px 14px;
+  }
+
+  .workspace-pane,
+  .open-section {
+    padding: 16px 14px;
+  }
+
+  .pane-header h2,
+  .section-toolbar h2 {
+    font-size: 1.2rem;
+  }
+
+  .body-grow textarea {
+    min-height: 160px;
+  }
+
+  .editor-footer {
+    flex-wrap: wrap;
+  }
+
+  .editor-footer .btn {
+    flex: 1;
+    min-width: 130px;
+  }
+
+  .verdict-top-flex {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .verdict-title-lg {
+    font-size: 1.3rem;
+  }
+
+  .section-toolbar {
+    align-items: stretch;
+  }
+
+  .inbox-controls {
+    width: 100%;
+  }
+
+  .search-input {
+    width: 100%;
+  }
+
+  .filter-group {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .date-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
   .stream-row {
     flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px 4px;
   }
 
   .mail-datetime-col {
@@ -1673,5 +1856,9 @@ td {
     border-right: none;
     padding-right: 0;
     padding-top: 0;
+  }
+
+  .token-cloud {
+    gap: 6px;
   }
 }

@@ -56,8 +56,12 @@ export default function LiveMailSync({
     }
   }, [imapConfig]);
 
-  // Always load persisted IMAP emails in chronological order (newest first)
+  // Always load persisted IMAP emails in chronological order (newest first) when connected
   useEffect(() => {
+    if (!imapConfig) {
+      setSyncedMails([]);
+      return;
+    }
     api
       .listEmails("all")
       .then((data) => {
@@ -67,7 +71,7 @@ export default function LiveMailSync({
       .catch(() => {
         // Ignore if offline
       });
-  }, [refreshKey]);
+  }, [refreshKey, imapConfig]);
 
   const selectedProvider = PROVIDERS.find((p) => p.id === provider);
 
@@ -132,6 +136,11 @@ export default function LiveMailSync({
     setError("");
     try {
       await api.deleteImapConfig();
+      const data = await api.listEmails("all").catch(() => ({ emails: [] }));
+      const imapEmails = (data.emails || []).filter((item) => item.source === "imap");
+      if (imapEmails.length > 0) {
+        await Promise.allSettled(imapEmails.map((item) => api.deleteEmail(item.id)));
+      }
       if (onConfigUpdated) onConfigUpdated(null);
       setSyncedMails([]);
       setLastSyncStats(null);

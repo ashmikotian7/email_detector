@@ -34,13 +34,6 @@ export default function AuthView({ onAuthenticated, backendOnline, modelMetrics 
     }
   }
 
-  function fillDemo() {
-    setMode("login");
-    setError("");
-    setEmail("user@mailguard.com");
-    setPassword("user123");
-  }
-
   return (
     <div className="split-auth-shell">
       {/* Left Pastel Editorial Canvas */}
@@ -188,15 +181,6 @@ export default function AuthView({ onAuthenticated, backendOnline, modelMetrics 
               </span>
             </button>
           </form>
-
-          <div className="demo-strip">
-            <span className="demo-label">Quick Demo Account:</span>
-            <div className="demo-pills">
-              <button type="button" className="pill-action" onClick={fillDemo}>
-                Fill Demo User
-              </button>
-            </div>
-          </div>
         </div>
       </section>
     </div>
