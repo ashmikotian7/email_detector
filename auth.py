@@ -57,13 +57,14 @@ def init_db():
                 source TEXT NOT NULL DEFAULT 'manual',
                 external_uid TEXT,
                 mail_date TEXT,
+                user_corrected INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users (id)
             )
             """
         )
 
-        # Safe migration for existing databases created before IMAP sync
+        # Safe migration for existing databases created before IMAP sync / feedback
         existing_cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(emails)").fetchall()
         }
@@ -73,6 +74,26 @@ def init_db():
             conn.execute("ALTER TABLE emails ADD COLUMN external_uid TEXT")
         if "mail_date" not in existing_cols:
             conn.execute("ALTER TABLE emails ADD COLUMN mail_date TEXT")
+        if "user_corrected" not in existing_cols:
+            conn.execute("ALTER TABLE emails ADD COLUMN user_corrected INTEGER NOT NULL DEFAULT 0")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS email_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                email_id INTEGER,
+                sender TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                body TEXT NOT NULL,
+                cleaned_text TEXT NOT NULL,
+                true_label INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(user_id, email_id),
+                FOREIGN KEY (user_id) REFERENCES users (id)
+            )
+            """
+        )
 
         conn.execute(
             """
@@ -351,3 +372,49 @@ def delete_imap_config(user_id: int):
     with get_db() as conn:
         conn.execute("DELETE FROM imap_configs WHERE user_id = ?", (user_id,))
         conn.commit()
+
+
+def save_email_feedback(
+    user_id: int,
+    email_id: int,
+    sender: str,
+    subject: str,
+    body: str,
+    cleaned_text: str,
+    true_label: int,
+):
+    """Persist or update a user's spam/ham correction for adaptive learning."""
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO email_feedback (
+                user_id, email_id, sender, subject, body, cleaned_text, true_label, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, email_id) DO UPDATE SET
+                sender = excluded.sender,
+                subject = excluded.subject,
+                body = excluded.body,
+                cleaned_text = excluded.cleaned_text,
+                true_label = excluded.true_label,
+                created_at = excluded.created_at
+            """,
+            (user_id, email_id, sender, subject, body, cleaned_text, int(true_label), now),
+        )
+        conn.commit()
+
+
+def get_user_feedback(user_id: int) -> list[dict]:
+    """Fetch all saved feedback examples for a user."""
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT email_id, sender, subject, body, cleaned_text, true_label, created_at
+            FROM email_feedback
+            WHERE user_id = ?
+            ORDER BY id ASC
+            """,
+            (user_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]

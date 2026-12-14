@@ -7,15 +7,17 @@ from auth import (
     delete_imap_config,
     get_db,
     get_imap_config,
+    get_user_feedback,
     init_db,
     register_user,
+    save_email_feedback,
     save_imap_config,
     token_required,
     update_imap_last_synced,
     verify_user_credentials,
 )
 from imap_sync import fetch_imap_emails
-from predict import get_pipeline, predict_email
+from predict import build_feedback_model, get_pipeline, predict_email
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIST_DIR = os.path.join(BASE_DIR, "frontend", "dist")
@@ -25,6 +27,63 @@ app = Flask(__name__, static_folder=FRONTEND_DIST_DIR, static_url_path="")
 # Initialize SQLite DB (users + incoming emails) and load saved ML Pipeline
 init_db()
 pipeline = get_pipeline()
+_feedback_models = {}
+
+
+def _get_feedback_model(user_id: int, refresh: bool = False):
+    """Return cached per-user adaptive feedback model, rebuilding from SQLite if needed."""
+    if refresh or user_id not in _feedback_models:
+        _feedback_models[user_id] = build_feedback_model(get_user_feedback(user_id))
+    return _feedback_models[user_id]
+
+
+def _reclassify_user_emails(user_id: int, feedback_model) -> dict:
+    """Re-score all user emails that have not been manually corrected."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, sender, subject, body FROM emails WHERE user_id = ? AND user_corrected = 0",
+            (user_id,),
+        ).fetchall()
+
+        spam_count = 0
+        ham_count = 0
+        for row in rows:
+            full_text = f"{row['subject']} {row['body']}".strip()
+            result = predict_email(
+                full_text,
+                pipeline,
+                sender=row["sender"],
+                subject=row["subject"],
+                feedback_model=feedback_model,
+            )
+            conn.execute(
+                """
+                UPDATE emails
+                SET prediction = ?, is_spam = ?, confidence = ?,
+                    spam_probability = ?, ham_probability = ?, cleaned_text = ?
+                WHERE id = ?
+                """,
+                (
+                    result["prediction"],
+                    1 if result["is_spam"] else 0,
+                    result["confidence"],
+                    result["spam_probability"],
+                    result["ham_probability"],
+                    result["cleaned_text"],
+                    row["id"],
+                ),
+            )
+            if result["is_spam"]:
+                spam_count += 1
+            else:
+                ham_count += 1
+        conn.commit()
+
+    return {
+        "reclassified_count": len(rows),
+        "spam_count": spam_count,
+        "ham_count": ham_count,
+    }
 
 
 @app.after_request
@@ -60,7 +119,7 @@ def health_check():
     return jsonify({
         "status": "online",
         "service": "Email Spam Detection API",
-        "pipeline": "Regex + NLTK -> TF-IDF -> Logistic Regression",
+        "pipeline": "Regex + NLTK -> TF-IDF -> Ensemble (Logistic Regression + Multinomial NB)",
         "metrics": metrics,
     }), 200
 
@@ -128,8 +187,15 @@ def receive_and_classify_email():
         return jsonify({"error": "Email body cannot be empty."}), 400
 
     # Combine subject + body so the ML pipeline evaluates full mail content
+    user_id = g.current_user["sub"]
     full_text = f"{subject} {body}".strip()
-    result = predict_email(full_text, pipeline)
+    result = predict_email(
+        full_text,
+        pipeline,
+        sender=sender,
+        subject=subject,
+        feedback_model=_get_feedback_model(user_id),
+    )
 
     verdict_message = (
         "This incoming mail is SPAM"
@@ -137,7 +203,6 @@ def receive_and_classify_email():
         else "This incoming mail is HAM (Legitimate Mail)"
     )
     now = time.strftime("%Y-%m-%d %H:%M:%S")
-    user_id = g.current_user["sub"]
 
     with get_db() as conn:
         cursor = conn.execute(
@@ -183,18 +248,11 @@ def receive_and_classify_email():
 @app.route("/api/emails/imap-config", methods=["GET", "DELETE"])
 @token_required
 def manage_saved_imap_config():
-    """Get or clear the user's saved IMAP connection and synced IMAP emails."""
+    """Get or clear the user's saved IMAP connection without deleting inbox emails."""
     user_id = g.current_user["sub"]
     if request.method == "DELETE":
         delete_imap_config(user_id)
-        with get_db() as conn:
-            cursor = conn.execute(
-                "DELETE FROM emails WHERE user_id = ? AND source = 'imap'",
-                (user_id,),
-            )
-            conn.commit()
-            cleared_emails = cursor.rowcount
-        return jsonify({"disconnected": True, "cleared_emails": cleared_emails}), 200
+        return jsonify({"disconnected": True}), 200
 
     cfg = get_imap_config(user_id, include_password=False)
     return jsonify({
@@ -271,6 +329,7 @@ def sync_imap_inbox():
     spam_count = 0
     ham_count = 0
 
+    feedback_model = _get_feedback_model(user_id)
     with get_db() as conn:
         for item in raw_emails:
             mail_date = item.get("mail_date") or now
@@ -288,7 +347,13 @@ def sync_imap_inbox():
                 continue
 
             full_text = f"{item['subject']} {item['body']}".strip()
-            result = predict_email(full_text, pipeline)
+            result = predict_email(
+                full_text,
+                pipeline,
+                sender=item["sender"],
+                subject=item["subject"],
+                feedback_model=feedback_model,
+            )
             verdict_message = (
                 "This incoming mail is SPAM"
                 if result["is_spam"]
@@ -404,6 +469,88 @@ def delete_email(email_id):
         conn.commit()
 
     return jsonify({"deleted_id": email_id}), 200
+
+
+@app.route("/api/emails/<int:email_id>/feedback", methods=["POST"])
+@token_required
+def submit_email_feedback(email_id):
+    """
+    Record a user's SPAM/HAM correction for an email, retrain the user's
+    lightweight adaptive feedback model, and reclassify uncorrected inbox emails.
+    """
+    user_id = g.current_user["sub"]
+    data = request.get_json(silent=True) or {}
+
+    if "is_spam" in data:
+        is_spam = bool(data["is_spam"])
+    elif "prediction" in data:
+        pred_str = str(data["prediction"]).strip().upper()
+        if pred_str not in ("SPAM", "HAM"):
+            return jsonify({"error": "prediction must be 'SPAM' or 'HAM'."}), 400
+        is_spam = pred_str == "SPAM"
+    else:
+        return jsonify({"error": "Provide 'is_spam' (boolean) or 'prediction' ('SPAM'/'HAM')."}), 400
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, user_id, sender, subject, body, cleaned_text FROM emails WHERE id = ?",
+            (email_id,),
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "Email not found."}), 404
+        if row["user_id"] != user_id:
+            return jsonify({"error": "Forbidden: You can only update your own emails."}), 403
+
+        label = "SPAM" if is_spam else "HAM"
+        spam_prob = 100.0 if is_spam else 0.0
+        ham_prob = 0.0 if is_spam else 100.0
+
+        conn.execute(
+            """
+            UPDATE emails
+            SET prediction = ?, is_spam = ?, confidence = 100.0,
+                spam_probability = ?, ham_probability = ?, user_corrected = 1
+            WHERE id = ?
+            """,
+            (label, 1 if is_spam else 0, spam_prob, ham_prob, email_id),
+        )
+        conn.commit()
+
+    save_email_feedback(
+        user_id=user_id,
+        email_id=email_id,
+        sender=row["sender"],
+        subject=row["subject"],
+        body=row["body"],
+        cleaned_text=row["cleaned_text"],
+        true_label=1 if is_spam else 0,
+    )
+
+    feedback_model = _get_feedback_model(user_id, refresh=True)
+    reclassify_stats = _reclassify_user_emails(user_id, feedback_model)
+
+    return jsonify({
+        "email_id": email_id,
+        "prediction": label,
+        "is_spam": is_spam,
+        "user_corrected": True,
+        "verdict_message": (
+            "This incoming mail is SPAM"
+            if is_spam
+            else "This incoming mail is HAM (Legitimate Mail)"
+        ),
+        **reclassify_stats,
+    }), 200
+
+
+@app.route("/api/emails/reclassify", methods=["POST"])
+@token_required
+def reclassify_emails():
+    """Re-score all uncorrected emails for the authenticated user."""
+    user_id = g.current_user["sub"]
+    feedback_model = _get_feedback_model(user_id, refresh=True)
+    stats = _reclassify_user_emails(user_id, feedback_model)
+    return jsonify(stats), 200
 
 
 @app.route("/", defaults={"path": ""})

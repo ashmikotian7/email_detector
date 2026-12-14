@@ -1,9 +1,9 @@
 {
-  "accuracy": 97.14,
-  "precision": 98.83,
-  "recall": 94.97,
-  "f1_score": 96.86,
-  "spam_threshold": 0.7,
+  "accuracy": 98.13,
+  "precision": 98.22,
+  "recall": 97.74,
+  "f1_score": 97.98,
+  "spam_threshold": 0.55,
   "train_samples": 156080,
   "test_samples": 39021,
   "total_samples": 195101

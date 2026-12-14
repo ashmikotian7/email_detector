@@ -1,11 +1,14 @@
 import json
 import os
+import sqlite3
 import joblib
 import pandas as pd
+from sklearn.ensemble import VotingClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
 from sklearn.model_selection import train_test_split
+from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import Pipeline
 from preprocessing import clean_text
 
@@ -16,6 +19,35 @@ def _resolve_dataset_path(base_dir: str) -> str:
     if os.path.exists(large_dataset):
         return large_dataset
     return os.path.join(base_dir, "dataset", "spam.csv")
+
+
+def _load_feedback_rows(base_dir: str) -> pd.DataFrame:
+    """Load user-corrected emails from SQLite email_feedback if available."""
+    db_path = os.environ.get("DB_PATH", os.path.join(base_dir, "spam_detector.db"))
+    if not os.path.exists(db_path):
+        return pd.DataFrame(columns=["cleaned_text", "label_num"])
+    try:
+        with sqlite3.connect(db_path) as conn:
+            has_table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='email_feedback'"
+            ).fetchone()
+            if not has_table:
+                return pd.DataFrame(columns=["cleaned_text", "label_num"])
+            rows = conn.execute(
+                "SELECT subject, body, true_label FROM email_feedback"
+            ).fetchall()
+    except Exception:
+        return pd.DataFrame(columns=["cleaned_text", "label_num"])
+
+    if not rows:
+        return pd.DataFrame(columns=["cleaned_text", "label_num"])
+
+    records = []
+    for subject, body, true_label in rows:
+        cleaned = clean_text(f"{subject or ''} {body or ''}".strip())
+        if cleaned:
+            records.append({"cleaned_text": cleaned, "label_num": int(true_label)})
+    return pd.DataFrame(records, columns=["cleaned_text", "label_num"])
 
 
 def train_and_save_model(return_metrics=False):
@@ -65,6 +97,13 @@ def train_and_save_model(return_metrics=False):
         df["cleaned_text"] = df[text_col].astype(str).apply(clean_text)
 
     df = df[df["cleaned_text"] != ""]
+
+    # Merge any user-corrected feedback from SQLite so periodic retrains learn from real inbox data
+    feedback_df = _load_feedback_rows(base_dir)
+    if not feedback_df.empty:
+        df = pd.concat([df[["cleaned_text", "label_num"]], feedback_df], ignore_index=True)
+        print(f"    Merged {len(feedback_df)} user feedback corrections from SQLite.")
+
     before_dedup = len(df)
     df = df.drop_duplicates(subset=["cleaned_text"]).reset_index(drop=True)
     print(f"    Unique non-empty emails: {len(df)} (removed {before_dedup - len(df)} duplicates)")
@@ -81,14 +120,22 @@ def train_and_save_model(return_metrics=False):
     print(f"    Training samples: {len(X_train)}")
     print(f"    Testing samples:  {len(X_test)}")
 
-    # 4 & 5. Feature Extraction (TF-IDF) & Model Training (Logistic Regression)
-    # Using sublinear_tf + LogisticRegression with a precision-oriented threshold (0.70)
-    # significantly reduces false positives (legitimate HAM emails flagged as SPAM).
-    spam_threshold = float(os.environ.get("SPAM_THRESHOLD", "0.70"))
-    print("\n[4 & 5] Creating ML Pipeline (TF-IDF Vectorizer + Logistic Regression)...")
+    # 4 & 5. Feature Extraction (TF-IDF) & Model Training (Soft-Voting Ensemble)
+    # Combines LogisticRegression(C=5.0) + MultinomialNB(alpha=0.2) with 100k features
+    # and a balanced 0.55 threshold to catch more SPAM while keeping HAM false positives low.
+    spam_threshold = float(os.environ.get("SPAM_THRESHOLD", "0.55"))
+    print("\n[4 & 5] Creating ML Pipeline (TF-IDF Vectorizer + Ensemble [LogReg + MNB])...")
+    ensemble = VotingClassifier(
+        estimators=[
+            ("lr", LogisticRegression(C=5.0, max_iter=500, solver="liblinear")),
+            ("mnb", MultinomialNB(alpha=0.2)),
+        ],
+        voting="soft",
+        weights=[2, 1],
+    )
     pipeline = Pipeline([
-        ("tfidf", TfidfVectorizer(ngram_range=(1, 2), max_features=50000, min_df=2, sublinear_tf=True)),
-        ("clf", LogisticRegression(C=2.0, max_iter=500, solver="liblinear")),
+        ("tfidf", TfidfVectorizer(ngram_range=(1, 2), max_features=100000, min_df=2, sublinear_tf=True)),
+        ("clf", ensemble),
     ])
 
     pipeline.fit(X_train, y_train)
