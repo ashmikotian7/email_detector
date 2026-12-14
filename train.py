@@ -3,9 +3,9 @@ import os
 import joblib
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
 from sklearn.model_selection import train_test_split
-from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import Pipeline
 from preprocessing import clean_text
 
@@ -81,19 +81,23 @@ def train_and_save_model(return_metrics=False):
     print(f"    Training samples: {len(X_train)}")
     print(f"    Testing samples:  {len(X_test)}")
 
-    # 4 & 5. Feature Extraction (TF-IDF) & Model Training (MultinomialNB)
-    print("\n[4 & 5] Creating ML Pipeline (TF-IDF Vectorizer + Multinomial Naive Bayes)...")
+    # 4 & 5. Feature Extraction (TF-IDF) & Model Training (Logistic Regression)
+    # Using sublinear_tf + LogisticRegression with a precision-oriented threshold (0.70)
+    # significantly reduces false positives (legitimate HAM emails flagged as SPAM).
+    spam_threshold = float(os.environ.get("SPAM_THRESHOLD", "0.70"))
+    print("\n[4 & 5] Creating ML Pipeline (TF-IDF Vectorizer + Logistic Regression)...")
     pipeline = Pipeline([
-        ("tfidf", TfidfVectorizer(ngram_range=(1, 2), max_features=50000, min_df=2)),
-        ("nb", MultinomialNB(alpha=0.1)),
+        ("tfidf", TfidfVectorizer(ngram_range=(1, 2), max_features=50000, min_df=2, sublinear_tf=True)),
+        ("clf", LogisticRegression(C=2.0, max_iter=500, solver="liblinear")),
     ])
 
     pipeline.fit(X_train, y_train)
     print("    Training complete!")
 
     # 6. Model Evaluation
-    print("\n[6] Evaluating model on Test Data...")
-    y_pred = pipeline.predict(X_test)
+    print(f"\n[6] Evaluating model on Test Data (spam_threshold={spam_threshold:.2f})...")
+    y_probs = pipeline.predict_proba(X_test)[:, 1]
+    y_pred = (y_probs >= spam_threshold).astype(int)
 
     acc = accuracy_score(y_test, y_pred)
     prec = precision_score(y_test, y_pred, zero_division=0)
@@ -121,6 +125,7 @@ def train_and_save_model(return_metrics=False):
         "precision": round(float(prec * 100), 2),
         "recall": round(float(rec * 100), 2),
         "f1_score": round(float(f1 * 100), 2),
+        "spam_threshold": spam_threshold,
         "train_samples": len(X_train),
         "test_samples": len(X_test),
         "total_samples": len(df),

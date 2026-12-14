@@ -60,7 +60,7 @@ def health_check():
     return jsonify({
         "status": "online",
         "service": "Email Spam Detection API",
-        "pipeline": "Regex + NLTK -> TF-IDF -> Multinomial Naive Bayes",
+        "pipeline": "Regex + NLTK -> TF-IDF -> Logistic Regression",
         "metrics": metrics,
     }), 200
 

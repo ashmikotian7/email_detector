@@ -4,6 +4,8 @@ import joblib
 from preprocessing import clean_text
 
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "spam_model.pkl")
+# Require higher spam probability (default 0.70 instead of 0.50) to avoid flagging HAM emails as SPAM
+SPAM_THRESHOLD = float(os.environ.get("SPAM_THRESHOLD", "0.70"))
 
 
 def get_pipeline():
@@ -15,22 +17,33 @@ def get_pipeline():
     return joblib.load(MODEL_PATH)
 
 
-def predict_email(text: str, pipeline=None) -> dict:
+def predict_email(text: str, pipeline=None, threshold: float = SPAM_THRESHOLD) -> dict:
     """
     Preprocess email text and classify it as SPAM or HAM
-    using the saved TF-IDF + MultinomialNB pipeline.
+    using the saved TF-IDF + classifier pipeline and a precision-first threshold.
     """
     if pipeline is None:
         pipeline = get_pipeline()
 
     cleaned = clean_text(text)
-    prediction = int(pipeline.predict([cleaned])[0])
-    probabilities = pipeline.predict_proba([cleaned])[0]
+    if not cleaned:
+        return {
+            "prediction": "HAM",
+            "is_spam": False,
+            "confidence": 100.0,
+            "spam_probability": 0.0,
+            "ham_probability": 100.0,
+            "cleaned_text": cleaned,
+        }
 
-    is_spam = bool(prediction == 1)
+    probabilities = pipeline.predict_proba([cleaned])[0]
+    ham_prob_raw = float(probabilities[0])
+    spam_prob_raw = float(probabilities[1])
+
+    is_spam = bool(spam_prob_raw >= threshold)
     label = "SPAM" if is_spam else "HAM"
-    ham_prob = round(float(probabilities[0] * 100), 2)
-    spam_prob = round(float(probabilities[1] * 100), 2)
+    ham_prob = round(ham_prob_raw * 100, 2)
+    spam_prob = round(spam_prob_raw * 100, 2)
     confidence = spam_prob if is_spam else ham_prob
 
     return {
