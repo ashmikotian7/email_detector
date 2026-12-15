@@ -10,15 +10,6 @@ const PROVIDERS = [
   { id: "custom", label: "Custom IMAP", host: "" },
 ];
 
-function toSelectValue(rawLimit) {
-  if (rawLimit === 0 || String(rawLimit).toLowerCase() === "all") return "all";
-  return String(rawLimit || 10);
-}
-
-function toApiLimit(selectVal) {
-  return selectVal === "all" ? 0 : Number(selectVal) || 10;
-}
-
 export default function LiveMailSync({
   imapConfig,
   autoSyncEnabled,
@@ -35,7 +26,7 @@ export default function LiveMailSync({
   const [appPassword, setAppPassword] = useState("");
   const [customHost, setCustomHost] = useState(imapConfig?.imap_host || "");
   const [customPort, setCustomPort] = useState(imapConfig?.imap_port || 993);
-  const [limit, setLimit] = useState(toSelectValue(imapConfig?.limit));
+  const [limit, setLimit] = useState("10");
   const [editingCreds, setEditingCreds] = useState(!imapConfig);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -49,7 +40,6 @@ export default function LiveMailSync({
       setEmailAddress(imapConfig.email || "");
       setCustomHost(imapConfig.imap_host || "");
       setCustomPort(imapConfig.imap_port || 993);
-      setLimit(toSelectValue(imapConfig.limit));
       setEditingCreds(false);
     } else {
       setEditingCreds(true);
@@ -104,7 +94,7 @@ export default function LiveMailSync({
         app_password: appPassword,
         imap_host: customHost.trim(),
         imap_port: Number(customPort) || 993,
-        limit: toApiLimit(limit),
+        limit: 0,
       });
       setAppPassword("");
       setEditingCreds(false);
@@ -118,17 +108,13 @@ export default function LiveMailSync({
     }
   }
 
-  async function handleLimitChangeAndSync(nextLimitVal) {
+  function handleLimitChange(nextLimitVal) {
     setLimit(nextLimitVal);
-    if (imapConfig && !editingCreds && onRunSavedSync) {
-      const data = await onRunSavedSync(toApiLimit(nextLimitVal));
-      if (data) setLastSyncStats(data);
-    }
   }
 
   async function handleManualSavedSync() {
     if (!onRunSavedSync) return;
-    const data = await onRunSavedSync(toApiLimit(limit));
+    const data = await onRunSavedSync(0);
     if (data) setLastSyncStats(data);
   }
 
@@ -177,11 +163,11 @@ export default function LiveMailSync({
             </div>
 
             <label className="line-field">
-              <span>Latest Mails to Fetch &amp; Display</span>
+              <span>Latest Mails to Display (Live Feed)</span>
               <select
                 className="line-select"
                 value={limit}
-                onChange={(e) => handleLimitChangeAndSync(e.target.value)}
+                onChange={(e) => handleLimitChange(e.target.value)}
                 disabled={syncingNow}
               >
                 <option value="5">Latest 5 emails</option>
@@ -306,7 +292,7 @@ export default function LiveMailSync({
               )}
 
               <label className="line-field">
-                <span>Latest Mails to Fetch</span>
+                <span>Latest Mails to Display (Live Feed)</span>
                 <select
                   className="line-select"
                   value={limit}

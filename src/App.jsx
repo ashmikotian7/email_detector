@@ -34,14 +34,13 @@ export default function App() {
     }
   }, []);
 
-  const runSavedImapSync = useCallback(async (isBackground = false, limitOverride = undefined) => {
+  const runSavedImapSync = useCallback(async (isBackground = false, limitOverride = 0) => {
     if (syncInFlightRef.current) return null;
     syncInFlightRef.current = true;
     setSyncingNow(true);
     if (!isBackground) setSyncError("");
     try {
-      const payload = { use_saved: true };
-      if (limitOverride !== undefined) payload.limit = limitOverride;
+      const payload = { use_saved: true, limit: limitOverride };
       const data = await api.syncImap(payload);
       if (data?.config) setImapConfig(data.config);
       if (data?.newly_classified > 0) {
