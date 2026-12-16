@@ -3,13 +3,36 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
+import smtplib
 import sqlite3
 import time
+from email.message import EmailMessage
 from functools import wraps
 from flask import g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_local_env(env_path: str):
+    """Load key=value pairs from a local .env file without overriding existing env vars."""
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, value)
+
+
+_load_local_env(os.path.join(BASE_DIR, ".env"))
+
 DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "spam_detector.db"))
 JWT_SECRET = os.environ.get("JWT_SECRET", "mailguard-dev-secret-change-in-prod")
 JWT_EXPIRY_SECONDS = 60 * 60 * 12  # 12 hours
@@ -108,6 +131,22 @@ def init_db():
                 fetch_limit INTEGER NOT NULL DEFAULT 10,
                 last_synced_at TEXT,
                 updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users (id)
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS password_resets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                email TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                token_hash TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users (id)
             )
             """
@@ -212,6 +251,186 @@ def register_user(name: str, email: str, password: str):
         "email": clean_email,
         "role": "user",
         "created_at": now,
+    }
+
+
+RESET_TOKEN_TTL_SECONDS = 60 * 15  # 15 minutes
+
+
+def _hash_reset_secret(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def create_password_reset(email: str, ttl_seconds: int = RESET_TOKEN_TTL_SECONDS):
+    """
+    Generate a dynamic 6-digit OTP and URL-safe reset token for an existing user.
+    Returns None if no user matches the email.
+    """
+    clean_email = email.strip().lower()
+    now_ts = int(time.time())
+    expires_at = now_ts + ttl_seconds
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    with get_db() as conn:
+        user = conn.execute(
+            "SELECT id, name, email FROM users WHERE email = ?",
+            (clean_email,),
+        ).fetchone()
+        if not user:
+            return None
+
+        # Invalidate any previous unused reset tokens for this user
+        conn.execute(
+            "UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0",
+            (user["id"],),
+        )
+
+        reset_code = f"{secrets.randbelow(1_000_000):06d}"
+        reset_token = secrets.token_urlsafe(32)
+
+        conn.execute(
+            """
+            INSERT INTO password_resets (
+                user_id, email, code_hash, token_hash, expires_at, used, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                user["id"],
+                user["email"],
+                _hash_reset_secret(reset_code),
+                _hash_reset_secret(reset_token),
+                expires_at,
+                now_str,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "user_id": user["id"],
+        "name": user["name"],
+        "email": user["email"],
+        "reset_code": reset_code,
+        "reset_token": reset_token,
+        "expires_in_seconds": ttl_seconds,
+    }
+
+
+def _find_valid_reset_record(conn, email: str = "", code: str = "", token: str = ""):
+    now_ts = int(time.time())
+    clean_token = (token or "").strip()
+    clean_code = (code or "").strip()
+    clean_email = (email or "").strip().lower()
+
+    if clean_token:
+        row = conn.execute(
+            """
+            SELECT * FROM password_resets
+            WHERE token_hash = ? AND used = 0
+            ORDER BY id DESC LIMIT 1
+            """,
+            (_hash_reset_secret(clean_token),),
+        ).fetchone()
+    elif clean_email and clean_code:
+        row = conn.execute(
+            """
+            SELECT * FROM password_resets
+            WHERE email = ? AND code_hash = ? AND used = 0
+            ORDER BY id DESC LIMIT 1
+            """,
+            (clean_email, _hash_reset_secret(clean_code)),
+        ).fetchone()
+    else:
+        return None, "Provide either reset_token or both email and code."
+
+    if not row:
+        return None, "Invalid reset code or token."
+    if row["expires_at"] < now_ts:
+        return None, "Reset code or token has expired."
+    return row, None
+
+
+def verify_password_reset(email: str = "", code: str = "", token: str = ""):
+    """Validate a password reset code or token without consuming it."""
+    with get_db() as conn:
+        row, error = _find_valid_reset_record(conn, email=email, code=code, token=token)
+        if error:
+            return False, error
+        return True, None
+
+
+def reset_user_password(new_password: str, email: str = "", code: str = "", token: str = ""):
+    """Verify the reset code/token, update the user's password hash, and consume the token."""
+    with get_db() as conn:
+        row, error = _find_valid_reset_record(conn, email=email, code=code, token=token)
+        if error:
+            return False, error
+
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (generate_password_hash(new_password), row["user_id"]),
+        )
+        conn.execute(
+            "UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0",
+            (row["user_id"],),
+        )
+        conn.commit()
+    return True, None
+
+
+def send_password_reset_email(to_email: str, name: str, reset_code: str, reset_token: str) -> dict:
+    """
+    Send password reset instructions via SMTP when configured via env vars
+    (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM, FRONTEND_URL).
+    Falls back cleanly to dev_preview metadata when SMTP is not configured.
+    """
+    smtp_host = os.environ.get("SMTP_HOST", "").strip()
+    smtp_port = int(os.environ.get("SMTP_PORT", "587") or 587)
+    smtp_user = os.environ.get("SMTP_USER", "").strip()
+    smtp_password = os.environ.get("SMTP_PASSWORD", "").strip()
+    smtp_from = os.environ.get("SMTP_FROM", smtp_user).strip()
+    frontend_url = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
+
+    if not (smtp_host and smtp_user and smtp_password):
+        return {
+            "sent": False,
+            "delivery": "dev_preview",
+        }
+
+    reset_link = f"{frontend_url}/reset-password?token={reset_token}" if frontend_url else ""
+    body_lines = [
+        f"Hi {name or 'User'},",
+        "",
+        "We received a request to reset your MailGuard password.",
+        f"Your 6-digit verification code is: {reset_code}",
+        f"Your reset token is: {reset_token}",
+    ]
+    if reset_link:
+        body_lines.append(f"Or open this link: {reset_link}")
+    body_lines.extend([
+        "",
+        "This code expires in 15 minutes. If you did not request a reset, you can ignore this email.",
+    ])
+
+    msg = EmailMessage()
+    msg["Subject"] = "MailGuard Password Reset Code"
+    msg["From"] = smtp_from
+    msg["To"] = to_email
+    msg.set_content("\n".join(body_lines))
+
+    if smtp_port == 465:
+        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+            server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+
+    return {
+        "sent": True,
+        "delivery": "smtp",
     }
 
 

@@ -9,3 +9,4 @@ services:
         value: 3.10.13
       - key: JWT_SECRET
         generateValue: true
+a

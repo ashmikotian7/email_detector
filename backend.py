@@ -4,16 +4,20 @@ import time
 from flask import Flask, g, jsonify, request, send_from_directory
 from auth import (
     create_jwt,
+    create_password_reset,
     delete_imap_config,
     get_db,
     get_imap_config,
     get_user_feedback,
     init_db,
     register_user,
+    reset_user_password,
     save_email_feedback,
     save_imap_config,
+    send_password_reset_email,
     token_required,
     update_imap_last_synced,
+    verify_password_reset,
     verify_user_credentials,
 )
 from imap_sync import fetch_imap_emails
@@ -168,6 +172,79 @@ def auth_me():
     return jsonify({"user": g.current_user}), 200
 
 
+@app.route("/api/auth/forgot-password", methods=["POST"])
+def auth_forgot_password():
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email", "")).strip().lower()
+
+    if not email or "@" not in email:
+        return jsonify({"error": "A valid email address is required."}), 400
+
+    reset_data = create_password_reset(email)
+    if not reset_data:
+        return jsonify({
+            "message": "If an account with that email exists, a password reset code has been sent.",
+        }), 200
+
+    try:
+        delivery_info = send_password_reset_email(
+            to_email=reset_data["email"],
+            name=reset_data["name"],
+            reset_code=reset_data["reset_code"],
+            reset_token=reset_data["reset_token"],
+        )
+    except Exception as exc:
+        return jsonify({"error": f"Failed to send reset email: {exc}"}), 502
+
+    response = {
+        "message": "If an account with that email exists, a password reset code has been sent.",
+        "delivery": delivery_info["delivery"],
+        "expires_in_seconds": reset_data["expires_in_seconds"],
+    }
+    if not delivery_info["sent"]:
+        response["reset_code"] = reset_data["reset_code"]
+        response["reset_token"] = reset_data["reset_token"]
+
+    return jsonify(response), 200
+
+
+@app.route("/api/auth/verify-reset-token", methods=["POST"])
+def auth_verify_reset_token():
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email", "")).strip()
+    code = str(data.get("code", data.get("reset_code", ""))).strip()
+    token = str(data.get("token", data.get("reset_token", ""))).strip()
+
+    valid, error = verify_password_reset(email=email, code=code, token=token)
+    if not valid:
+        return jsonify({"valid": False, "error": error}), 400
+
+    return jsonify({"valid": True}), 200
+
+
+@app.route("/api/auth/reset-password", methods=["POST"])
+def auth_reset_password():
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email", "")).strip()
+    code = str(data.get("code", data.get("reset_code", ""))).strip()
+    token = str(data.get("token", data.get("reset_token", ""))).strip()
+    new_password = str(data.get("new_password", data.get("password", "")))
+
+    if len(new_password) < 4:
+        return jsonify({"error": "New password must be at least 4 characters."}), 400
+
+    success, error = reset_user_password(
+        new_password=new_password,
+        email=email,
+        code=code,
+        token=token,
+    )
+    if not success:
+        return jsonify({"error": error}), 400
+
+    return jsonify({"message": "Password has been reset successfully. You can now log in."}), 200
+
+
 # ------------------------------------------------------------------
 # Incoming Mail Classification & Inbox Routes (Authenticated Users)
 # ------------------------------------------------------------------
@@ -297,6 +374,15 @@ def sync_imap_inbox():
         if not mail_email or not app_password:
             return jsonify({"error": "Email address and App Password are required."}), 400
 
+    with get_db() as conn:
+        known_uids = {
+            row["external_uid"]
+            for row in conn.execute(
+                "SELECT external_uid FROM emails WHERE user_id = ? AND external_uid IS NOT NULL",
+                (user_id,),
+            ).fetchall()
+        }
+
     try:
         raw_emails = fetch_imap_emails(
             email_address=mail_email,
@@ -305,6 +391,7 @@ def sync_imap_inbox():
             custom_host=custom_host,
             custom_port=custom_port,
             limit=limit,
+            known_uids=known_uids,
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400

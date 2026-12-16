@@ -10,5 +10,8 @@ frontend/node_modules/
 # Local SQLite database (contains local user emails & encrypted IMAP credentials)
 spam_detector.db
 
+# Local environment variables (SMTP credentials, JWT_SECRET, etc.)
+.env
+
 # Oversized raw CSV (>100MB GitHub limit; dataset/spam.csv & models/spam_model.pkl are kept)
 ham_spam_emails/ham_spam_emails.csv
