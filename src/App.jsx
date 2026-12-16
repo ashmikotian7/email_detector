@@ -139,7 +139,7 @@ export default function App() {
   useEffect(() => {
     if (!user || !imapConfig || !autoSyncEnabled) return;
     const pollId = setInterval(() => {
-      runSavedImapSync(true);
+      runSavedImapSync(true, 15);
     }, 15000);
     return () => clearInterval(pollId);
   }, [user, imapConfig, autoSyncEnabled, runSavedImapSync]);

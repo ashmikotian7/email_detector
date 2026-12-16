@@ -3,13 +3,6 @@ import { api } from "../api";
 import { ArrowUpDownIcon, LockIcon, LogOutIcon, MailIcon, RefreshIcon, ShieldAlertIcon, ShieldCheckIcon } from "./Icons";
 import { formatAlignedDateTime, getMailTimestamp, sortAndGroupEmailsByDate } from "../utils/dateUtils";
 
-const PROVIDERS = [
-  { id: "gmail", label: "Gmail", host: "imap.gmail.com" },
-  { id: "outlook", label: "Outlook / 365", host: "outlook.office365.com" },
-  { id: "yahoo", label: "Yahoo Mail", host: "imap.mail.yahoo.com" },
-  { id: "custom", label: "Custom IMAP", host: "" },
-];
-
 export default function LiveMailSync({
   imapConfig,
   autoSyncEnabled,
@@ -21,25 +14,19 @@ export default function LiveMailSync({
   onConfigUpdated,
   onSynced,
 }) {
-  const [provider, setProvider] = useState(imapConfig?.provider || "gmail");
   const [emailAddress, setEmailAddress] = useState(imapConfig?.email || "");
   const [appPassword, setAppPassword] = useState("");
-  const [customHost, setCustomHost] = useState(imapConfig?.imap_host || "");
-  const [customPort, setCustomPort] = useState(imapConfig?.imap_port || 993);
   const [limit, setLimit] = useState("10");
   const [editingCreds, setEditingCreds] = useState(!imapConfig);
   const [loading, setLoading] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [error, setError] = useState("");
   const [syncedMails, setSyncedMails] = useState([]);
-  const [lastSyncStats, setLastSyncStats] = useState(null);
   const [sortOrder, setSortOrder] = useState("desc");
 
   useEffect(() => {
     if (imapConfig) {
-      setProvider(imapConfig.provider || "gmail");
       setEmailAddress(imapConfig.email || "");
-      setCustomHost(imapConfig.imap_host || "");
-      setCustomPort(imapConfig.imap_port || 993);
       setEditingCreds(false);
     } else {
       setEditingCreds(true);
@@ -63,8 +50,6 @@ export default function LiveMailSync({
       });
   }, [refreshKey, imapConfig]);
 
-  const selectedProvider = PROVIDERS.find((p) => p.id === provider);
-
   const limitedMails = useMemo(
     () => (limit === "all" ? syncedMails : syncedMails.slice(0, Number(limit) || 10)),
     [syncedMails, limit]
@@ -87,20 +72,25 @@ export default function LiveMailSync({
 
     setLoading(true);
     setError("");
+    const initialLimit = limit === "all" ? 25 : Number(limit) || 10;
     try {
       const data = await api.syncImap({
-        provider,
+        provider: "gmail",
         email: emailAddress.trim(),
         app_password: appPassword,
-        imap_host: customHost.trim(),
-        imap_port: Number(customPort) || 993,
-        limit: 0,
+        imap_host: "imap.gmail.com",
+        imap_port: 993,
+        limit: initialLimit,
       });
       setAppPassword("");
       setEditingCreds(false);
-      setLastSyncStats(data);
       if (data.config && onConfigUpdated) onConfigUpdated(data.config);
       if (onSynced) onSynced();
+
+      // Fetch remaining emails in the background so Inbox lists all mail without blocking Verify & Save
+      if (onRunSavedSync) {
+        onRunSavedSync(0);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -114,23 +104,33 @@ export default function LiveMailSync({
 
   async function handleManualSavedSync() {
     if (!onRunSavedSync) return;
-    const data = await onRunSavedSync(0);
-    if (data) setLastSyncStats(data);
+    await onRunSavedSync(0);
   }
 
   async function handleLogoutMail() {
     setError("");
+    setDisconnecting(true);
     try {
       await api.deleteImapConfig();
+
+      const res = await api.listEmails("all");
+      const imapMails = (res.emails || []).filter((item) => item.source === "imap");
+      const batchSize = 10;
+      for (let i = 0; i < imapMails.length; i += batchSize) {
+        const batch = imapMails.slice(i, i + batchSize);
+        await Promise.allSettled(batch.map((mail) => api.deleteEmail(mail.id)));
+      }
+
       if (onConfigUpdated) onConfigUpdated(null);
       setSyncedMails([]);
-      setLastSyncStats(null);
       setEmailAddress("");
       setAppPassword("");
       setEditingCreds(true);
       if (onSynced) onSynced();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setDisconnecting(false);
     }
   }
 
@@ -215,38 +215,23 @@ export default function LiveMailSync({
                 type="button"
                 className="btn ghost-danger"
                 onClick={handleLogoutMail}
+                disabled={disconnecting}
               >
                 <LogOutIcon size={15} />
-                <span>Disconnect Mail</span>
+                <span>{disconnecting ? "Disconnecting..." : "Disconnect Mail"}</span>
               </button>
             </div>
           </div>
         ) : (
           <>
-            <div className="provider-pills">
-              {PROVIDERS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`provider-pill ${provider === p.id ? "active" : ""}`}
-                  onClick={() => {
-                    setProvider(p.id);
-                    setError("");
-                  }}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
             <form onSubmit={handleConnectAndSync} className="editor-form">
               <label className="line-field">
-                <span>Email Address</span>
+                <span>Gmail Address</span>
                 <input
                   type="email"
                   value={emailAddress}
                   onChange={(e) => setEmailAddress(e.target.value)}
-                  placeholder={provider === "outlook" ? "you@outlook.com" : "you@gmail.com"}
+                  placeholder="you@gmail.com"
                   required
                 />
               </label>
@@ -262,34 +247,9 @@ export default function LiveMailSync({
                 />
               </label>
 
-              {provider === "custom" ? (
-                <div className="editor-meta-grid">
-                  <label className="line-field">
-                    <span>IMAP Host</span>
-                    <input
-                      type="text"
-                      value={customHost}
-                      onChange={(e) => setCustomHost(e.target.value)}
-                      placeholder="imap.yourdomain.com"
-                      required
-                    />
-                  </label>
-                  <label className="line-field">
-                    <span>SSL Port</span>
-                    <input
-                      type="number"
-                      value={customPort}
-                      onChange={(e) => setCustomPort(e.target.value)}
-                      min={1}
-                      max={65535}
-                    />
-                  </label>
-                </div>
-              ) : (
-                <div className="imap-server-note">
-                  <span>Server:</span> <code>{selectedProvider?.host}:993 (SSL)</code>
-                </div>
-              )}
+              <div className="imap-server-note">
+                <span>Server:</span> <code>imap.gmail.com:993 (SSL)</code>
+              </div>
 
               <label className="line-field">
                 <span>Latest Mails to Display (Live Feed)</span>
@@ -330,9 +290,10 @@ export default function LiveMailSync({
                     type="button"
                     className="btn ghost-danger"
                     onClick={handleLogoutMail}
+                    disabled={disconnecting}
                   >
                     <LogOutIcon size={15} />
-                    <span>Disconnect Mail</span>
+                    <span>{disconnecting ? "Disconnecting..." : "Disconnect Mail"}</span>
                   </button>
                 )}
               </div>
@@ -343,7 +304,7 @@ export default function LiveMailSync({
         <div className="imap-help-box">
           <div className="imap-help-title">
             <LockIcon size={14} />
-            <span>How Gmail / Outlook App Password Sync Works</span>
+            <span>How Gmail App Password Sync Works</span>
           </div>
           <ol className="imap-steps">
             <li>In Gmail, open <strong>Settings → See all settings → Forwarding and POP/IMAP</strong> and ensure <strong>IMAP is enabled</strong>.</li>
@@ -362,7 +323,7 @@ export default function LiveMailSync({
             </div>
             <h3>Live Inbox Feed Standby</h3>
             <p className="muted">
-              Connect your Gmail or Outlook inbox once on the left. All fetched emails and any newly
+              Connect your Gmail inbox once on the left. All fetched emails and any newly
               arriving mails will appear here and in <strong>Inbox Stream</strong> sorted by date &amp; time.
             </p>
           </div>
@@ -391,30 +352,6 @@ export default function LiveMailSync({
                 <span>{sortOrder === "desc" ? "Newest First" : "Oldest First"}</span>
               </button>
             </div>
-
-            {lastSyncStats && (
-              <div className="hairline-stats band-metrics" style={{ marginBottom: "18px" }}>
-                <div className="h-stat">
-                  <strong>{lastSyncStats.fetched_count}</strong>
-                  <span>Checked</span>
-                </div>
-                <div className="h-divider" />
-                <div className="h-stat">
-                  <strong>{lastSyncStats.newly_classified}</strong>
-                  <span>New Arrived</span>
-                </div>
-                <div className="h-divider" />
-                <div className="h-stat spam-num">
-                  <strong>{lastSyncStats.spam_count}</strong>
-                  <span>New SPAM</span>
-                </div>
-                <div className="h-divider" />
-                <div className="h-stat ham-num">
-                  <strong>{lastSyncStats.ham_count}</strong>
-                  <span>New HAM</span>
-                </div>
-              </div>
-            )}
 
             {groupedMails.length === 0 ? (
               <div className="empty-state">

@@ -1,6 +1,6 @@
 const API_BASE =
   import.meta.env.VITE_API_URL ||
-  (import.meta.env.DEV ? "/api" : "https://email-detector-1w3j.onrender.com/api");
+  (import.meta.env.DEV ? "/api" : "http://localhost:5000/api");
 
 export function getStoredToken() {
   return localStorage.getItem("mailguard_token");
@@ -50,6 +50,21 @@ export const api = {
     apiRequest("/auth/register", {
       method: "POST",
       body: JSON.stringify({ name, email, password }),
+    }),
+  forgotPassword: (email) =>
+    apiRequest("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  verifyResetToken: (payload) =>
+    apiRequest("/auth/verify-reset-token", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  resetPassword: (payload) =>
+    apiRequest("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   me: () => apiRequest("/auth/me"),
   checkIncomingMail: (sender, subject, body) =>
